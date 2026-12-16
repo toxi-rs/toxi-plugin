@@ -7,6 +7,12 @@ use toxi_core::Result;
 /// Plugin loader responsible for loading plugins from disk
 pub struct PluginLoader;
 
+impl Default for PluginLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PluginLoader {
     /// Create a new plugin loader.
     pub fn new() -> Self {
