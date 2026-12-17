@@ -6,6 +6,8 @@ authors = ["Meshack Bahati Ouma <bahatikylemeshack@gmail.com>"]
 description = "Plugin system for Toxi web framework with dynamic loading and extension capabilities"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/toxi-rs/toxi-plugin"
+homepage = "https://rust-toxi.dev"
+documentation = "https://rust-toxi.dev/docs/toxi-plugin"
 keywords = ["plugin", "extension", "dynamic", "modular"]
 categories = ["web-programming", "config"]
 
