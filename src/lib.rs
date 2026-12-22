@@ -1,25 +1,35 @@
-//! Plugin system for Toxi
+//! Plugin system for Toxi.
 //!
-//! Hosts load plugins out of shared libraries, or register them in process.
-//! A plugin is any type implementing [`Plugin`]; nothing else about the
-//! plugin crate is prescribed. To ship one as a `cdylib`, export the
-//! declaration with [`declare_plugins!`]:
+//! Hosts register plugins compiled in, or load them at runtime out of
+//! shared libraries. A plugin is any type implementing [`Plugin`]; nothing
+//! else about the plugin crate is prescribed.
 //!
-//! ```ignore
+//! ```rust
+//! use toxi_plugin::{Plugin, PluginInfo};
+//!
 //! struct Hello;
 //!
 //! #[async_trait::async_trait]
-//! impl toxi_plugin::Plugin for Hello {
-//!     fn info(&self) -> toxi_plugin::PluginInfo {
-//!         toxi_plugin::PluginInfo::new("hello", "Hello", "0.1.0", "", "me")
+//! impl Plugin for Hello {
+//!     fn info(&self) -> PluginInfo {
+//!         PluginInfo::new("hello", "Hello", "0.1.0", "", "me")
 //!     }
 //! }
 //!
-//! toxi_plugin::declare_plugins!(Hello);
+//! assert_eq!(Hello.info().id, "hello");
 //! ```
 //!
-//! Host and plugin must share one rustc and one version of this crate. The
-//! loader compares both and refuses a mismatch.
+//! Register it with a [`PluginManager`], enable it, and it starts receiving
+//! hooks. To ship the same type as a `cdylib` instead, export the
+//! declaration with [`declare_plugins!`] and point the manager at the
+//! directory holding the library.
+//!
+//! Host and plugin must share one rustc, one version of this crate and one
+//! global allocator. The loader compares the first two and refuses a
+//! mismatch; the third it cannot see, and the README says what that means.
+//!
+//! There is no hot reload, and a plugin gets the hooks rather than the
+//! router.
 
 use serde::{Deserialize, Serialize};
 
@@ -44,12 +54,16 @@ pub use loader::{LoadedPlugin, PluginLoader};
 /// Re-export of the plugin manager.
 pub use manager::PluginManager;
 
-/// Plugin configuration
+/// Plugin configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginConfig {
-    /// List of enabled plugin IDs.
+    /// Plugin ids [`PluginManager::initialize`] switches on. An id here
+    /// that is not registered stops `initialize` with an error.
     pub enabled_plugins: Vec<String>,
-    /// Directory to scan for plugin files.
+    /// Where the host keeps its plugin libraries. Carried for the host's
+    /// convenience: the manager never reads it, and
+    /// [`PluginManager::load_plugins_from_directory`] takes the path to
+    /// scan as an argument.
     pub plugin_directory: String,
 }
 
@@ -63,7 +77,24 @@ impl Default for PluginConfig {
     }
 }
 
-/// Helper function to create a plugin manager
+/// Helper function to create a plugin manager.
+///
+/// Same as [`PluginManager::new`].
+///
+/// ```rust
+/// use toxi_plugin::{create_manager, PluginConfig};
+///
+/// let manager = create_manager(PluginConfig::default());
+/// assert!(manager.list_plugins().is_empty());
+/// ```
 pub fn create_manager(config: PluginConfig) -> PluginManager {
     PluginManager::new(config)
+}
+
+/// The README is compiled by `cargo test --doc`, so an example that stops
+/// compiling fails the build rather than the reader.
+#[cfg(doctest)]
+mod prose {
+    #[doc = include_str!("../README.md")]
+    pub struct Readme;
 }

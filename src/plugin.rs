@@ -1,3 +1,9 @@
+//! What a plugin is, and what it gets told about.
+//!
+//! [`Plugin`] is the whole surface. A plugin is not handed the router, a
+//! request or a response: it is told that something happened and answers
+//! with a [`HookResult`].
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use toxi_core::{Error, Result};
@@ -5,7 +11,38 @@ use toxi_core::{Error, Result};
 // Don't import the types that cause conflicts
 
 
-/// Plugin trait that defines the interface for all plugins
+/// What a plugin implements.
+///
+/// Only [`info`](Plugin::info) has no default. Implement the lifecycle
+/// methods and [`hook`](Plugin::hook) you care about and leave the rest.
+///
+/// The manager runs them in this order: `on_load` for everything
+/// registered, `on_enable` for what the config names, `on_startup`, then
+/// `hook` for as long as the application runs, then `on_shutdown`,
+/// `on_disable` and `on_unload`. Only an enabled plugin receives
+/// `on_startup` and `hook`.
+///
+/// ```rust
+/// use toxi_plugin::{HookResult, Plugin, PluginHook, PluginInfo};
+///
+/// struct Counter;
+///
+/// #[async_trait::async_trait]
+/// impl Plugin for Counter {
+///     fn info(&self) -> PluginInfo {
+///         PluginInfo::new("counter", "Counter", "1.0.0", "counts", "you")
+///     }
+///
+///     async fn hook(&self, hook: PluginHook) -> HookResult {
+///         match hook {
+///             PluginHook::OnModelCreate { model, .. } => {
+///                 HookResult::Transform(serde_json::json!({ "created": model }))
+///             }
+///             _ => HookResult::Continue,
+///         }
+///     }
+/// }
+/// ```
 #[async_trait]
 pub trait Plugin: Send + Sync {
     /// Get plugin information
@@ -47,7 +84,15 @@ pub trait Plugin: Send + Sync {
     }
 }
 
-/// Information about a plugin
+/// Information about a plugin.
+///
+/// [`PluginInfo::new`] fills in the five that matter and leaves the rest at
+/// MIT, no links and not enabled. Every field is public, so set the others
+/// after. `enabled` is what [`PluginManager::list_plugins`] overwrites with
+/// the manager's own flag, so what a plugin returns here does not decide
+/// whether it is switched on.
+///
+/// [`PluginManager::list_plugins`]: crate::PluginManager::list_plugins
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginInfo {
     /// Unique plugin identifier.
@@ -87,7 +132,11 @@ impl PluginInfo {
     }
 }
 
-/// Different hooks that plugins can implement
+/// Something that happened, handed to every enabled plugin.
+///
+/// Nothing in Toxi fires these. The application calls
+/// [`PluginManager::execute_hook`](crate::PluginManager::execute_hook)
+/// where the event happens.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PluginHook {
     /// Called before a request is processed
@@ -115,7 +164,11 @@ pub enum PluginHook {
     Custom { name: String, data: serde_json::Value },
 }
 
-/// Result of a hook execution
+/// What a plugin says back.
+///
+/// `Continue` and `Transform` carry on down the chain; `Stop` ends it;
+/// `Response` and `Error` end it and are returned as they are. An `Error`
+/// here is a value, not an `Err`: `execute_hook` still returns `Ok`.
 // Changed to avoid Debug requirement on ToxiResponse
 #[derive(Debug)]
 pub enum HookResult {

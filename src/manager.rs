@@ -1,3 +1,5 @@
+//! Registering plugins, switching them on, and firing hooks at them.
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +20,11 @@ struct PluginEntry {
     library: Option<Arc<Library>>,
 }
 
-/// Main plugin manager
+/// Owns the registered plugins and which of them are switched on.
+///
+/// The enabled flag lives here rather than on the plugin, so
+/// [`list_plugins`](Self::list_plugins) reports the truth whatever a
+/// plugin's own `info()` says.
 #[derive(Default)]
 pub struct PluginManager {
     plugins: HashMap<String, PluginEntry>,
@@ -123,6 +129,11 @@ impl PluginManager {
     }
 
     /// Execute a hook across every enabled plugin.
+    ///
+    /// Disabled and unregistered plugins see nothing. The plugins live in a
+    /// `HashMap`, so the order is neither registration order nor stable
+    /// between runs; a chain that depends on who goes first wants one
+    /// plugin, not several.
     ///
     /// Enabled plugins are collected first so the hook value moves into
     /// the final plugin instead of being cloned once per plugin. With
