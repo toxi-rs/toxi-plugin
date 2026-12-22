@@ -31,6 +31,12 @@ which remains the full documentation hub.
 - `PluginManager::get_plugin`, `is_enabled` and `startup`.
 - `Default` for `PluginLoader` and `PluginManager`.
 
+### Removed
+
+- **Breaking:** `PluginConfig::auto_reload`. Nothing read it, so a host that
+  set it got no reloading and no warning. Unloading a live library safely is
+  a larger problem than loading one, and the field promised the answer to it.
+
 ### Changed
 
 - `PluginLoader::load_from_file` and `load_from_directory` are `unsafe`,

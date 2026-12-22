@@ -51,17 +51,14 @@ pub struct PluginConfig {
     pub enabled_plugins: Vec<String>,
     /// Directory to scan for plugin files.
     pub plugin_directory: String,
-    /// Whether to automatically reload plugins on file changes.
-    pub auto_reload: bool,
 }
 
-/// Returns a default configuration with an empty plugin list, `./plugins` directory, and auto-reload disabled.
+/// An empty plugin list and `./plugins` to scan.
 impl Default for PluginConfig {
     fn default() -> Self {
         Self {
             enabled_plugins: Vec::new(),
             plugin_directory: "./plugins".to_string(),
-            auto_reload: false,
         }
     }
 }
