@@ -49,15 +49,54 @@ The hooks are `PreRequest`, `PostResponse`, `OnAuth`, `OnLogout`,
 `OnModelCreate`, `OnModelUpdate`, `OnModelDelete` and a `Custom` variant
 carrying JSON. A hook returns `Continue`, `Stop`, `Response` or `Error`.
 
-## Compiled in, not loaded at runtime
+## Loading from a shared library
 
-Plugins are registered in code with `register_plugin`. Loading a `.so`,
-`.dylib` or `.dll` is not implemented: `PluginLoader::scan_directory` finds
-the files and `load_from_file` returns an error for every one of them, so
-`load_plugins_from_directory` always comes back empty. Treat this as a
-lifecycle hook registry inside your binary.
+A plugin can also live in its own crate and be loaded at runtime from a
+`.so`, `.dylib` or `.dll`. Build it as a `cdylib` and export the
+declaration:
 
-A plugin cannot add routes either. It gets no router, only the hooks above.
+```toml
+[lib]
+crate-type = ["cdylib"]
+```
+
+```rust
+toxi_plugin::declare_plugins!(Audit);
+```
+
+That is all the plugin side needs. `Audit` is the same `impl Plugin` as
+above, with no other toxi machinery around it. One library can declare
+several plugins: `declare_plugins!(Audit, Metrics::new())`.
+
+The host points the manager at a directory:
+
+```rust
+let mut manager = create_manager(PluginConfig {
+    enabled_plugins: vec!["audit".into()],
+    ..Default::default()
+});
+
+unsafe { manager.load_plugins_from_directory("./plugins") }?;
+manager.initialize().await?;
+```
+
+`load_plugins_from_directory` is `unsafe` because it runs native code of
+the directory's choosing. It only loads and registers. `initialize` then
+runs `on_load` for every plugin and enables the ones `enabled_plugins`
+names; only enabled plugins receive hooks. `shutdown` reverses it.
+
+The manager holds each library open for as long as the plugins out of it
+are alive, since their code and vtables live there.
+
+Host and plugin must be built by the same rustc and against the same
+version of `toxi-plugin`. Both are baked into the declaration and compared
+at load time, and a mismatch is refused with a message saying which side
+has what. So is a library that exports no declaration.
+
+If you would rather skip the macro, write the `toxi_plugin_declaration`
+static yourself; `toxi_plugin::abi` is the whole contract.
+
+A plugin cannot add routes. It gets no router, only the hooks above.
 
 [Docs](https://rust-toxi.dev/docs/toxi-plugin) ·
 [Repo](https://github.com/toxi-rs/toxi-plugin) ·
