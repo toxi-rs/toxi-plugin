@@ -1,8 +1,7 @@
 //! Plugin system for Toxi.
 //!
-//! Hosts register plugins compiled in, or load them at runtime out of
-//! shared libraries. A plugin is any type implementing [`Plugin`]; nothing
-//! else about the plugin crate is prescribed.
+//! Register plugins compiled into your app, or load them at runtime from
+//! shared libraries. A plugin is any type implementing [`Plugin`].
 //!
 //! ```rust
 //! use toxi_plugin::{Plugin, PluginInfo};
@@ -19,17 +18,12 @@
 //! assert_eq!(Hello.info().id, "hello");
 //! ```
 //!
-//! Register it with a [`PluginManager`], enable it, and it starts receiving
-//! hooks. To ship the same type as a `cdylib` instead, export the
-//! declaration with [`declare_plugins!`] and point the manager at the
-//! directory holding the library.
+//! Register it with a [`PluginManager`] and enable it to start receiving
+//! hooks. To load it at runtime instead, build it as a `cdylib`, export it
+//! with [`declare_plugins!`] and point the manager at the directory.
 //!
-//! Host and plugin must share one rustc, one version of this crate and one
-//! global allocator. The loader compares the first two and refuses a
-//! mismatch; the third it cannot see, and the README says what that means.
-//!
-//! There is no hot reload, and a plugin gets the hooks rather than the
-//! router.
+//! The app and its dynamic plugins must be built with the same rustc and
+//! the same version of this crate, and share one global allocator.
 
 use serde::{Deserialize, Serialize};
 
@@ -91,10 +85,12 @@ pub fn create_manager(config: PluginConfig) -> PluginManager {
     PluginManager::new(config)
 }
 
-/// The README is compiled by `cargo test --doc`, so an example that stops
-/// compiling fails the build rather than the reader.
+// The README and docs/ pages are compiled by `cargo test --doc`.
 #[cfg(doctest)]
 mod prose {
     #[doc = include_str!("../README.md")]
     pub struct Readme;
+
+    #[doc = include_str!("../docs/dynamic-loading.md")]
+    pub struct DynamicLoading;
 }
