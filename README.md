@@ -205,7 +205,7 @@ Loading is `unsafe` because it runs code from the library. Things to know:
 - A loaded library stays loaded until the process exits. To update a
   plugin, restart.
 
-See [docs/dynamic-loading.md](docs/dynamic-loading.md) for the loader API,
+See [docs/dynamic-loading.md](https://github.com/toxi-rs/toxi-plugin/blob/main/docs/dynamic-loading.md) for the loader API,
 the exported symbol and writing the declaration by hand.
 
 ## What plugins cannot do
