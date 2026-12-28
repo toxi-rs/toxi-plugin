@@ -1,12 +1,12 @@
 //! Registering plugins, switching them on, and firing hooks at them.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use libloading::Library;
 use toxi_core::{Error, Result};
 
+use crate::loader::{DirectoryLoad, LoadFailure};
 use crate::{HookResult, Plugin, PluginConfig, PluginHook, PluginInfo, PluginLoader};
 
 /// A registered plugin and what the manager knows about it.
@@ -14,20 +14,34 @@ use crate::{HookResult, Plugin, PluginConfig, PluginHook, PluginInfo, PluginLoad
 /// `plugin` is declared before `library` so it is dropped first. The other way
 /// round unmaps the code the plugin's destructor is about to run.
 struct PluginEntry {
+    id: String,
     plugin: Arc<dyn Plugin>,
     enabled: bool,
+    // on_load has run and on_unload has not
+    loaded: bool,
     #[allow(dead_code)]
     library: Option<Arc<Library>>,
+}
+
+/// What [`PluginManager::load_plugins_from_directory`] did, file by file.
+#[derive(Debug, Default)]
+pub struct LoadReport {
+    /// Ids of the plugins registered, in load order.
+    pub registered: Vec<String>,
+    /// Libraries that did not load, or declared an id already taken, each
+    /// with its path and the reason.
+    pub failures: Vec<LoadFailure>,
 }
 
 /// Owns the registered plugins and which of them are switched on.
 ///
 /// The enabled flag lives here rather than on the plugin, so
 /// [`list_plugins`](Self::list_plugins) reports the truth whatever a
-/// plugin's own `info()` says.
+/// plugin's own `info()` says. Plugins are kept in registration order,
+/// which is the order hooks reach them.
 #[derive(Default)]
 pub struct PluginManager {
-    plugins: HashMap<String, PluginEntry>,
+    plugins: Vec<PluginEntry>,
     config: PluginConfig,
 }
 
@@ -35,15 +49,20 @@ impl PluginManager {
     /// Create a new plugin manager with the given configuration.
     pub fn new(config: PluginConfig) -> Self {
         Self {
-            plugins: HashMap::new(),
+            plugins: Vec::new(),
             config,
         }
     }
 
-    /// Load and register every plugin in a directory, returning how many.
+    /// Load and register every plugin in a directory.
     ///
-    /// Only loads. Call [`initialize`](Self::initialize) afterwards to run the
-    /// lifecycle and switch on whatever the config lists.
+    /// A library that fails to load, or declares an id that is already
+    /// registered, is skipped and listed in [`LoadReport::failures`] with
+    /// its path; the rest still load. `Err` only when the directory itself
+    /// cannot be read.
+    ///
+    /// Only loads. `on_load` runs in [`initialize`](Self::initialize), or
+    /// when the plugin is first enabled if that comes later.
     ///
     /// # Safety
     ///
@@ -51,15 +70,21 @@ impl PluginManager {
     pub unsafe fn load_plugins_from_directory<P: AsRef<Path>>(
         &mut self,
         path: P,
-    ) -> Result<usize> {
+    ) -> Result<LoadReport> {
         let loader = PluginLoader::new();
-        let loaded = unsafe { loader.load_from_directory(path) }?;
-        let count = loaded.len();
-        for entry in loaded {
+        let DirectoryLoad { plugins, failures } = unsafe { loader.load_from_directory(path) }?;
+        let mut report = LoadReport { registered: Vec::new(), failures };
+        for entry in plugins {
+            let file = entry.path().to_path_buf();
             let (plugin, library) = entry.into_parts();
-            self.insert(plugin, Some(library))?;
+            let id = plugin.info().id;
+            match self.insert(plugin, Some(library)) {
+                Ok(()) => report.registered.push(id),
+                Err(error) => report.failures.push(LoadFailure { path: file, error }),
+            }
         }
-        Ok(count)
+        report.failures.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(report)
     }
 
     /// Register a plugin built into the host.
@@ -68,104 +93,120 @@ impl PluginManager {
     }
 
     fn insert(&mut self, plugin: Arc<dyn Plugin>, library: Option<Arc<Library>>) -> Result<()> {
-        let info = plugin.info();
-
-        match self.plugins.entry(info.id.clone()) {
-            std::collections::hash_map::Entry::Occupied(_) => Err(Error::InternalServerError(
-                format!("Plugin with id '{}' already exists", info.id),
-            )),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(PluginEntry {
-                    plugin,
-                    enabled: false,
-                    library,
-                });
-                Ok(())
-            }
+        let id = plugin.info().id;
+        if self.index(&id).is_some() {
+            return Err(Error::InternalServerError(format!(
+                "Plugin with id '{id}' already exists"
+            )));
         }
+        self.plugins.push(PluginEntry {
+            id,
+            plugin,
+            enabled: false,
+            loaded: false,
+            library,
+        });
+        Ok(())
+    }
+
+    fn index(&self, plugin_id: &str) -> Option<usize> {
+        self.plugins.iter().position(|entry| entry.id == plugin_id)
+    }
+
+    fn require(&self, plugin_id: &str) -> Result<usize> {
+        self.index(plugin_id)
+            .ok_or_else(|| Error::NotFound(format!("Plugin '{plugin_id}' not found")))
+    }
+
+    /// `on_load`, the first time only.
+    async fn ensure_loaded(&mut self, index: usize) -> Result<()> {
+        let entry = &mut self.plugins[index];
+        if !entry.loaded {
+            entry.plugin.on_load().await?;
+            entry.loaded = true;
+        }
+        Ok(())
     }
 
     /// Look up a registered plugin.
     pub fn get_plugin(&self, plugin_id: &str) -> Option<&Arc<dyn Plugin>> {
-        self.plugins.get(plugin_id).map(|entry| &entry.plugin)
+        self.index(plugin_id).map(|i| &self.plugins[i].plugin)
     }
 
     /// Whether a plugin is registered and switched on.
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
-        self.plugins
-            .get(plugin_id)
-            .map(|entry| entry.enabled)
+        self.index(plugin_id)
+            .map(|i| self.plugins[i].enabled)
             .unwrap_or(false)
     }
 
     /// Enable a plugin so it starts receiving hooks.
+    ///
+    /// Runs `on_load` first if it has not run yet, then `on_enable`.
+    /// Enabling a plugin that is already on does nothing.
     pub async fn enable_plugin(&mut self, plugin_id: &str) -> Result<()> {
-        let plugin = self
-            .plugins
-            .get(plugin_id)
-            .map(|entry| entry.plugin.clone())
-            .ok_or_else(|| Error::NotFound(format!("Plugin '{plugin_id}' not found")))?;
-
-        plugin.on_enable().await?;
-        if let Some(entry) = self.plugins.get_mut(plugin_id) {
-            entry.enabled = true;
+        let index = self.require(plugin_id)?;
+        if self.plugins[index].enabled {
+            return Ok(());
         }
+        self.ensure_loaded(index).await?;
+        let entry = &mut self.plugins[index];
+        entry.plugin.on_enable().await?;
+        entry.enabled = true;
         Ok(())
     }
 
     /// Disable a plugin so it stops receiving hooks.
+    ///
+    /// Disabling a plugin that is already off does nothing.
     pub async fn disable_plugin(&mut self, plugin_id: &str) -> Result<()> {
-        let plugin = self
-            .plugins
-            .get(plugin_id)
-            .map(|entry| entry.plugin.clone())
-            .ok_or_else(|| Error::NotFound(format!("Plugin '{plugin_id}' not found")))?;
-
-        plugin.on_disable().await?;
-        if let Some(entry) = self.plugins.get_mut(plugin_id) {
-            entry.enabled = false;
+        let index = self.require(plugin_id)?;
+        let entry = &mut self.plugins[index];
+        if !entry.enabled {
+            return Ok(());
         }
+        entry.plugin.on_disable().await?;
+        entry.enabled = false;
         Ok(())
     }
 
-    /// Execute a hook across every enabled plugin.
+    /// Execute a hook across every enabled plugin, in registration order.
     ///
-    /// Disabled and unregistered plugins see nothing. The plugins live in a
-    /// `HashMap`, so the order is neither registration order nor stable
-    /// between runs; a chain that depends on who goes first wants one
-    /// plugin, not several.
-    ///
-    /// Enabled plugins are collected first so the hook value moves into
-    /// the final plugin instead of being cloned once per plugin. With
-    /// payload-carrying hooks (`Custom` holds a JSON value) that last
-    /// clone is the most expensive one, and it was pure waste.
+    /// Disabled and unregistered plugins see nothing. A `Transform` is
+    /// carried down the chain: a plugin that answers `Continue` after it
+    /// leaves it as the result, and on a `Custom` hook the next plugin
+    /// receives the transformed value as `data`. The last `Transform` is
+    /// what comes back.
     pub async fn execute_hook(&self, hook: PluginHook) -> Result<HookResult> {
         let mut result = HookResult::Continue;
 
         let enabled: Vec<&Arc<dyn Plugin>> = self
             .plugins
-            .values()
+            .iter()
             .filter(|entry| entry.enabled)
             .map(|entry| &entry.plugin)
             .collect();
 
+        // the final plugin takes the hook, earlier ones clone it
         let last = enabled.len().saturating_sub(1);
         let mut hook = Some(hook);
         for (index, plugin) in enabled.into_iter().enumerate() {
-            // The final plugin takes ownership; earlier plugins clone.
-            // Early `return` paths below simply drop the unused value.
             let current = if index == last {
                 hook.take().expect("hook is consumed exactly once")
             } else {
                 hook.as_ref().expect("hook is present").clone()
             };
-            result = plugin.hook(current).await;
 
-            match result {
-                HookResult::Stop => break,
-                HookResult::Response(_) => return Ok(result),
-                HookResult::Error(_) => return Ok(result),
-                _ => continue,
+            match plugin.hook(current).await {
+                HookResult::Continue => {}
+                HookResult::Transform(value) => {
+                    if let Some(PluginHook::Custom { data, .. }) = hook.as_mut() {
+                        *data = value.clone();
+                    }
+                    result = HookResult::Transform(value);
+                }
+                HookResult::Stop => return Ok(HookResult::Stop),
+                done @ (HookResult::Response(_) | HookResult::Error(_)) => return Ok(done),
             }
         }
 
@@ -175,7 +216,7 @@ impl PluginManager {
     /// Get a list of all plugins, each carrying its real enabled state.
     pub fn list_plugins(&self) -> Vec<PluginInfo> {
         self.plugins
-            .values()
+            .iter()
             .map(|entry| {
                 let mut info = entry.plugin.info();
                 info.enabled = entry.enabled;
@@ -184,11 +225,14 @@ impl PluginManager {
             .collect()
     }
 
-    /// Run `on_load` for every registered plugin, then enable the ones the
-    /// config names.
+    /// Run `on_load` for every registered plugin that has not had it, then
+    /// enable the ones the config names.
+    ///
+    /// Safe to call again after registering more plugins: nothing runs
+    /// twice.
     pub async fn initialize(&mut self) -> Result<()> {
-        for entry in self.plugins.values() {
-            entry.plugin.on_load().await?;
+        for index in 0..self.plugins.len() {
+            self.ensure_loaded(index).await?;
         }
 
         for plugin_id in self.config.enabled_plugins.clone() {
@@ -200,23 +244,22 @@ impl PluginManager {
 
     /// Run `on_startup` for every enabled plugin.
     pub async fn startup(&self) -> Result<()> {
-        for entry in self.plugins.values().filter(|entry| entry.enabled) {
+        for entry in self.plugins.iter().filter(|entry| entry.enabled) {
             entry.plugin.on_startup().await?;
         }
         Ok(())
     }
 
-    /// Disable what is enabled, then unload everything.
+    /// Disable what is enabled, then unload everything that was loaded.
     pub async fn shutdown(&mut self) -> Result<()> {
-        for entry in self.plugins.values().filter(|entry| entry.enabled) {
+        for entry in self.plugins.iter_mut().filter(|entry| entry.enabled) {
             entry.plugin.on_shutdown().await?;
             entry.plugin.on_disable().await?;
-        }
-        for entry in self.plugins.values_mut() {
             entry.enabled = false;
         }
-        for entry in self.plugins.values() {
+        for entry in self.plugins.iter_mut().filter(|entry| entry.loaded) {
             entry.plugin.on_unload().await?;
+            entry.loaded = false;
         }
         Ok(())
     }

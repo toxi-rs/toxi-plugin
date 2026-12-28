@@ -26,14 +26,31 @@ which remains the full documentation hub.
 - **Breaking:** `PluginLoader::load_from_file`, `load_from_directory` and
   `PluginManager::load_plugins_from_directory` are `unsafe` and not
   `async`, because they run native code from a shared library. Wrap the
-  call in `unsafe { }` and drop the `.await`. They report libraries that
-  fail to load, and `load_plugins_from_directory` returns how many plugins
-  it registered.
+  call in `unsafe { }` and drop the `.await`.
+- **Breaking:** `load_plugins_from_directory` returns a `LoadReport` with
+  the ids it registered and a `LoadFailure` (path and error) for each
+  library that did not load or declared an id already taken.
+  `PluginLoader::load_from_directory` returns a `DirectoryLoad` with the
+  loaded plugins and the failures. One bad library no longer stops the
+  rest of the directory. `LoadedPlugin::path` gives the file a plugin came
+  from.
 - Loading refuses a library built with a different rustc or a different
   version of this crate.
 - `initialize` runs `on_load` for every plugin, then enables the ids in
   `PluginConfig::enabled_plugins`, and returns any error. `shutdown` takes
   `&mut self`.
+- `on_load` runs once per plugin, before anything else: in `initialize`,
+  or in `enable_plugin` for a plugin registered after it. Calling
+  `initialize` again loads only new plugins. `shutdown` runs `on_unload`
+  only for plugins that were loaded.
+- `enable_plugin` on a plugin that is already on, and `disable_plugin` on
+  one that is already off, do nothing, so `on_enable` and `on_disable` run
+  once per change.
+- Hooks reach plugins in registration order, and `list_plugins` uses the
+  same order.
+- `HookResult::Transform` chains: on a `Custom` hook the next plugin
+  receives the transformed value as `data`, a later `Continue` keeps it,
+  and the last `Transform` is returned.
 - Requires toxi-core 4 and toxi-config 4.
 - The minimum supported Rust version is now 1.89.
 
@@ -43,7 +60,7 @@ which remains the full documentation hub.
   was no symbol a plugin could export.
 - Hooks reach enabled plugins. In 3.x every plugin counted as disabled, so
   no hook ever fired.
-- A directory scan reports failures instead of returning `Ok`.
+- A directory scan reports failures, per file, instead of returning `Ok`.
 
 ### Removed
 

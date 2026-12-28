@@ -44,9 +44,9 @@ pub use abi::{
     PLUGIN_DECLARATION_SYMBOL, RUSTC_VERSION,
 };
 /// Re-export of the plugin loader.
-pub use loader::{LoadedPlugin, PluginLoader};
+pub use loader::{DirectoryLoad, LoadFailure, LoadedPlugin, PluginLoader};
 /// Re-export of the plugin manager.
-pub use manager::PluginManager;
+pub use manager::{LoadReport, PluginManager};
 
 /// Plugin configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]

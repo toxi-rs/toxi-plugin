@@ -103,21 +103,63 @@ Each enabled plugin answers with a `HookResult`:
 | Result | What happens |
 |---|---|
 | `Continue` | the next plugin is called |
-| `Transform(Value)` | the next plugin is called, and this value becomes the result |
+| `Transform(Value)` | the next plugin is called, and this value is the result unless a later plugin transforms it again |
 | `Stop` | no more plugins are called |
 | `Response(String)` | returned to your code right away |
 | `Error(toxi_core::Error)` | returned to your code right away |
 
 `execute_hook` returns `Ok` with the result, even for `Error`, so your code
-decides what to do. Plugins are not called in any fixed order.
+decides what to do. Plugins are called in the order they were registered.
+
+`Transform` values chain. On a `Custom` hook the next plugin receives the
+transformed value as `data`, so each plugin builds on the one before. A
+plugin that answers `Continue` keeps the value so far, and the last
+`Transform` is what `execute_hook` returns. The other hooks carry no value
+to replace, so each plugin sees the same hook and the last `Transform`
+still comes back.
+
+```rust
+use std::sync::Arc;
+use serde_json::json;
+use toxi_plugin::{create_manager, HookResult, Plugin, PluginConfig, PluginHook, PluginInfo};
+
+struct AddOne(&'static str);
+
+#[async_trait::async_trait]
+impl Plugin for AddOne {
+    fn info(&self) -> PluginInfo {
+        PluginInfo::new(self.0, self.0, "1.0.0", "", "you")
+    }
+
+    async fn hook(&self, hook: PluginHook) -> HookResult {
+        match hook {
+            PluginHook::Custom { data, .. } => HookResult::Transform(json!(data.as_i64().unwrap() + 1)),
+            _ => HookResult::Continue,
+        }
+    }
+}
+
+# tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+let mut manager = create_manager(PluginConfig::default());
+for id in ["first", "second"] {
+    manager.register_plugin(Arc::new(AddOne(id))).unwrap();
+    manager.enable_plugin(id).await.unwrap();
+}
+let result = manager
+    .execute_hook(PluginHook::Custom { name: "count".into(), data: json!(0) })
+    .await
+    .unwrap();
+assert!(matches!(result, HookResult::Transform(v) if v == json!(2)));
+# });
+```
 
 ## Managing plugins
 
 | Method | What it does |
 |---|---|
 | `register_plugin(Arc<dyn Plugin>)` | adds a plugin, switched off |
-| `enable_plugin(id).await` | runs `on_enable`, then switches it on |
-| `disable_plugin(id).await` | runs `on_disable`, then switches it off |
+| `enable_plugin(id).await` | runs `on_load` if it has not run yet, then `on_enable`, then switches it on; does nothing if already on |
+| `disable_plugin(id).await` | runs `on_disable`, then switches it off; does nothing if already off |
 | `is_enabled(id)` | whether it is on |
 | `get_plugin(id)` | the plugin, if registered |
 | `list_plugins()` | info for every plugin, with `enabled` filled in |
@@ -134,11 +176,17 @@ initialize    on_load for every plugin, then enable the ids
 startup       on_startup for every enabled plugin
   ... execute_hook while the app runs ...
 shutdown      on_shutdown and on_disable for every enabled plugin,
-              then on_unload for every plugin
+              then on_unload for every loaded plugin
 ```
 
 `initialize` returns an error if an `on_load` fails or `enabled_plugins`
 names a plugin that is not registered.
+
+Each hook runs once per plugin. `on_load` runs before anything else the
+manager calls on a plugin: in `initialize` for plugins registered by then,
+or in `enable_plugin` for a plugin registered later. Calling `initialize`
+again after registering more plugins loads only the new ones.
+`on_enable` and `on_disable` run only when the state actually changes.
 
 ```rust
 use toxi_plugin::PluginConfig;
@@ -188,8 +236,11 @@ rt.block_on(async {
         plugin_directory: "./plugins".to_string(),
     });
 
-    let count = unsafe { manager.load_plugins_from_directory("./plugins") }.unwrap();
-    println!("registered {count} plugins");
+    let report = unsafe { manager.load_plugins_from_directory("./plugins") }.unwrap();
+    println!("registered {:?}", report.registered);
+    for failed in &report.failures {
+        eprintln!("skipped {}: {}", failed.path.display(), failed.error);
+    }
 
     manager.initialize().await.unwrap();
     manager.startup().await.unwrap();
@@ -202,6 +253,9 @@ Loading is `unsafe` because it runs code from the library. Things to know:
 - Build the app and every plugin with the same Rust compiler and the same
   version of `toxi-plugin`. The loader refuses a mismatch.
 - Do not set a custom `#[global_allocator]` in the app if you load plugins.
+- A library that does not load (not a plugin, built with another
+  compiler, a duplicate id) is skipped and listed in `report.failures`
+  with its path and the reason. The others still load.
 - A loaded library stays loaded until the process exits. To update a
   plugin, restart.
 

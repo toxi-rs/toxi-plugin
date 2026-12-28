@@ -20,7 +20,9 @@ use toxi_core::{Error, Result};
 /// registered, `on_enable` for what the config names, `on_startup`, then
 /// `hook` for as long as the application runs, then `on_shutdown`,
 /// `on_disable` and `on_unload`. Only an enabled plugin receives
-/// `on_startup` and `hook`.
+/// `on_startup` and `hook`. Each runs once per plugin: `on_load` before
+/// anything else (late registrations get it when first enabled), and
+/// `on_enable`/`on_disable` only when the state changes.
 ///
 /// ```rust
 /// use toxi_plugin::{HookResult, Plugin, PluginHook, PluginInfo};
@@ -166,7 +168,9 @@ pub enum PluginHook {
 
 /// What a plugin says back.
 ///
-/// `Continue` and `Transform` carry on down the chain; `Stop` ends it;
+/// `Continue` and `Transform` carry on down the chain, and a `Transform`
+/// stays the result until a later one replaces it (on a `Custom` hook the
+/// next plugin gets it as `data`); `Stop` ends it;
 /// `Response` and `Error` end it and are returned as they are. An `Error`
 /// here is a value, not an `Err`: `execute_hook` still returns `Ok`.
 // Changed to avoid Debug requirement on ToxiResponse

@@ -18,6 +18,7 @@ use crate::Plugin;
 pub struct LoadedPlugin {
     plugin: Arc<dyn Plugin>,
     library: Arc<Library>,
+    path: PathBuf,
 }
 
 impl LoadedPlugin {
@@ -26,11 +27,35 @@ impl LoadedPlugin {
         &self.plugin
     }
 
+    /// The library file it came from.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Split into the plugin and the library keeping it alive. Drop the
     /// library while the plugin is still in use and the process will fault.
     pub fn into_parts(self) -> (Arc<dyn Plugin>, Arc<Library>) {
         (self.plugin, self.library)
     }
+}
+
+/// A library that did not load, and why.
+#[derive(Debug)]
+pub struct LoadFailure {
+    /// The library file.
+    pub path: PathBuf,
+    /// What went wrong. The message starts with the path.
+    pub error: Error,
+}
+
+/// What [`PluginLoader::load_from_directory`] found: the plugins that
+/// loaded, and the files that did not.
+#[derive(Default)]
+pub struct DirectoryLoad {
+    /// Every plugin from every library that loaded, in file name order.
+    pub plugins: Vec<LoadedPlugin>,
+    /// One entry per library that did not load.
+    pub failures: Vec<LoadFailure>,
 }
 
 #[derive(Default)]
@@ -100,6 +125,7 @@ impl PluginLoader {
             .map(|plugin| LoadedPlugin {
                 plugin: Arc::from(plugin),
                 library: library.clone(),
+                path: path.to_path_buf(),
             })
             .collect())
     }
@@ -134,19 +160,23 @@ impl PluginLoader {
 
     /// Load every plugin in a directory.
     ///
+    /// Each library is tried on its own: one that fails goes into
+    /// [`DirectoryLoad::failures`] with its path, and the rest still load.
+    /// `Err` only when the directory cannot be read.
+    ///
     /// # Safety
     ///
     /// Same as [`load_from_file`](Self::load_from_file), for every library in
     /// the directory.
-    pub unsafe fn load_from_directory<P: AsRef<Path>>(
-        &self,
-        path: P,
-    ) -> Result<Vec<LoadedPlugin>> {
-        let mut plugins = Vec::new();
+    pub unsafe fn load_from_directory<P: AsRef<Path>>(&self, path: P) -> Result<DirectoryLoad> {
+        let mut found = DirectoryLoad::default();
         for plugin_path in self.scan_directory(path)? {
-            plugins.extend(unsafe { self.load_from_file(&plugin_path) }?);
+            match unsafe { self.load_from_file(&plugin_path) } {
+                Ok(plugins) => found.plugins.extend(plugins),
+                Err(error) => found.failures.push(LoadFailure { path: plugin_path, error }),
+            }
         }
-        Ok(plugins)
+        Ok(found)
     }
 }
 

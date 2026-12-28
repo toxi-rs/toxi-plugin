@@ -40,8 +40,11 @@ toxi_plugin::declare_plugins!(Audit, Metrics::new());
 ## The loader
 
 `PluginManager::load_plugins_from_directory` opens every library in a
-directory and registers what it declares. It returns the number of plugins
-registered, which can be more than the number of files.
+directory and registers what it declares. It returns a `LoadReport`:
+`registered` holds the ids it registered (one library can declare several),
+and `failures` holds a `LoadFailure { path, error }` for each library that
+did not load or declared an id already taken. One bad file does not stop
+the others. It is an `Err` only when the directory cannot be read.
 
 To load plugins without a manager, use `PluginLoader`:
 
@@ -56,15 +59,18 @@ let found = loader.scan_directory("/nonexistent-plugin-dir").unwrap();
 assert!(found.is_empty());
 ```
 
-`load_from_file` and `load_from_directory` return `Vec<LoadedPlugin>`. A
-library that cannot be opened, has no declaration, fails a version check or
-declares no plugins is an error.
+`load_from_file` returns `Vec<LoadedPlugin>`. A library that cannot be
+opened, has no declaration, fails a version check or declares no plugins is
+an error. `load_from_directory` tries each library on its own and returns a
+`DirectoryLoad`: `plugins` from every library that loaded, and `failures`
+for the rest, each with its path.
 
 A `LoadedPlugin` holds the plugin and the library it came from:
 
 | Method | Returns |
 |---|---|
 | `plugin()` | `&Arc<dyn Plugin>` |
+| `path()` | the library file it came from |
 | `into_parts()` | `(Arc<dyn Plugin>, Arc<Library>)` |
 
 If you call `into_parts`, keep the library alive for as long as the plugin
