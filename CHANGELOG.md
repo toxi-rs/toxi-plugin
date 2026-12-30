@@ -6,6 +6,8 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-18
 
+Plugins load at runtime from shared libraries.
+
 ### Added
 
 - Load plugins at runtime from shared libraries with
