@@ -58,11 +58,9 @@ Plugins load at runtime from shared libraries.
 
 ### Fixed
 
-- Plugins load. In 3.x `load_from_file` always returned an error and there
-  was no symbol a plugin could export.
-- Hooks reach enabled plugins. In 3.x every plugin counted as disabled, so
-  no hook ever fired.
-- A directory scan reports failures, per file, instead of returning `Ok`.
+- Plugins load from shared libraries that export `declare_plugins!`.
+- Hooks reach every enabled plugin.
+- A directory scan reports failures per file.
 
 ### Removed
 
