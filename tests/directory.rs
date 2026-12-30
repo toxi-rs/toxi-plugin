@@ -18,7 +18,16 @@ fn demo_library() -> PathBuf {
 #[test]
 fn one_bad_library_does_not_stop_the_others() {
     let demo = demo_library();
-    assert!(demo.exists(), "build the example first: {}", demo.display());
+    if !demo.exists() {
+        // cargo test builds examples but doesn't always copy the cdylib out
+        let ok = std::process::Command::new(env!("CARGO"))
+            .args(["build", "--example", "demo_plugin"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(ok && demo.exists(), "could not build the demo plugin: {}", demo.display());
+    }
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mixed-plugins");
     let _ = std::fs::remove_dir_all(&dir);
