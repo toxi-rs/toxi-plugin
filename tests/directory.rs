@@ -4,30 +4,35 @@ use std::path::PathBuf;
 
 use toxi_plugin::{PluginConfig, PluginManager};
 
-/// The demo_plugin example, which cargo builds alongside the tests.
+/// The demo_plugin example as a cdylib. Asks cargo where it put it, since the
+/// build dir layout differs between cargo versions.
 fn demo_library() -> PathBuf {
-    let debug = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
-    let name = format!(
-        "{}demo_plugin{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    );
-    debug.join("examples").join(name)
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["build", "--example", "demo_plugin", "--message-format=json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run cargo");
+    assert!(out.status.success(), "could not build the demo plugin");
+    let suffix = std::env::consts::DLL_SUFFIX;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if !line.contains("\"reason\":\"compiler-artifact\"") || !line.contains("demo_plugin") {
+            continue;
+        }
+        if let Some(rest) = line.split("\"filenames\":[").nth(1) {
+            for f in rest.split(']').next().unwrap_or("").split(',') {
+                let f = f.trim().trim_matches('"');
+                if f.ends_with(suffix) {
+                    return PathBuf::from(f.replace("\\\\", "\\"));
+                }
+            }
+        }
+    }
+    panic!("cargo did not report the demo plugin library");
 }
 
 #[test]
 fn one_bad_library_does_not_stop_the_others() {
     let demo = demo_library();
-    if !demo.exists() {
-        // cargo test builds examples but doesn't always copy the cdylib out
-        let ok = std::process::Command::new(env!("CARGO"))
-            .args(["build", "--example", "demo_plugin"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(ok && demo.exists(), "could not build the demo plugin: {}", demo.display());
-    }
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mixed-plugins");
     let _ = std::fs::remove_dir_all(&dir);
